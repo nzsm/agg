@@ -1,6 +1,8 @@
 {
   "urls": [
-    { "url": "https://example.com/a.json", "name": "source_001" },
-    { "url": "https://example.com/b.txt", "name": "source_002" }
+    {
+      "url": "https://raw.githubusercontent.com/nzsm/config-aggregator/main/sources.json",
+      "name": "selftest"
+    }
   ]
 }
