@@ -25,6 +25,8 @@ const CONFIG = {
   RETRY: 1,           // 失败重试次数
   CONCURRENCY: 10,    // 并发上限
   MAX_DEPTH: 1,       // 1=解析源文档里的 urls；2=再把条目当配置抓一层
+  KEEP_SINGLE: true,  // 源如果是"单仓"（整份播放器配置，带 sites/lives/spider），
+                      // 当成一条线路保留下来，而不是丢掉（多个影视源整合成一个入口靠这条）
   SOURCES_FILE: "sources.json", // 源列表文件（相对仓库根目录）
   OUT_DIR: "dist",              // 产物目录
 };
@@ -160,6 +162,19 @@ function parseDoc(text) {
   return parseText(t);
 }
 
+/** 判断一份文本是不是"单仓"：整份播放器配置，带 sites / lives / spider */
+function isSingleRepo(text) {
+  const t = String(text || "").replace(/^\uFEFF/, "").trim();
+  if (t[0] !== "{") return false;
+  try {
+    const j = JSON.parse(t);
+    return !!j && typeof j === "object" && !Array.isArray(j) &&
+      ("sites" in j || "lives" in j || "spider" in j);
+  } catch (_) {
+    return false;
+  }
+}
+
 /* ============================ 抓取 ============================ */
 
 async function fetchText(url, timeoutMs, retry) {
@@ -222,7 +237,12 @@ async function aggregate(inputSources) {
     const results = await pool(frontier, CONFIG.CONCURRENCY, async (job) => {
       try {
         const text = await fetchText(job.url, CONFIG.TIMEOUT_MS, CONFIG.RETRY);
-        return { job, entries: parseDoc(text), err: "" };
+        let entries = parseDoc(text);
+        // 单仓（整份播放器配置）：不拆站点，原样当成一条线路保留，名字用你填的
+        if (entries.length === 0 && CONFIG.KEEP_SINGLE && isSingleRepo(text)) {
+          entries = [{ name: job.name || "", url: job.url }];
+        }
+        return { job, entries, err: "" };
       } catch (e) {
         return { job, entries: [], err: (e && e.message) || String(e) };
       }

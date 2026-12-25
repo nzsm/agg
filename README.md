@@ -56,6 +56,19 @@ https://raw.githubusercontent.com/nzsm/agg/main/dist/urls.json
 
 纯文本地址（每行一个，给只吃 txt 的工具）：`dist/urls.txt`
 
+### 几十个影视源，全部填在 sources.json 这一个地方
+
+不管你的源是哪种形态，都往 `urls` 里堆，一个一行，`name` 随便起（就是播放器里显示的线路名）：
+
+| 你的源是什么 | 长什么样 | 会被怎么处理 |
+|---|---|---|
+| **多仓** | 返回 `{"urls":[{"url","name"}]}` | 展开：里面每条都变成一条线路 |
+| **单仓**（整份播放器配置） | 返回 `{"sites":[...],"spider":"..."}` | 当成**一条线路**保留（名字用你填的），不会被丢掉 |
+| **TXT** | 每行一条地址，`名字,地址` 也行 | 按行提出链接，行内文字当名字 |
+
+输出就是你所有源的合集（多仓格式），播放器填这一个地址后，看到的是一个线路列表。
+同一条地址在多个源里重复出现时，只保留一条。
+
 ### 三个必须知道的坑
 
 1. 公开仓库 **60 天没有任何提交**，GitHub 会自动禁用定时任务 → 去 `Actions` 页点 `Enable workflow`（改一次 `sources.json` 也能恢复）。
@@ -124,6 +137,7 @@ https://raw.githubusercontent.com/nzsm/agg/main/dist/urls.json
 | `CONCURRENCY` | `10` | 并发上限（Worker 免费版实际同时出网连接被压到 6 条） |
 | `MAX_DEPTH` | `1` | 1 = 把源文档里的 `urls` 全部提出来（一层递归）；2 = 再把条目当配置抓一层（多仓套多仓用，源多别开） |
 | `CACHE_SECONDS` | `300` | 返回给播放器的缓存秒数，0 = 不缓存（仅 Worker） |
+| `KEEP_SINGLE` | `true` | 源是单仓（带 `sites`/`lives`/`spider`）时，当成一条线路保留；关掉就会丢弃这类源 |
 
 ## 处理规则
 
@@ -138,8 +152,8 @@ https://raw.githubusercontent.com/nzsm/agg/main/dist/urls.json
 9. 纯文本解析，无 `eval` / `new Function`
 10. 不筛选内容，`name` 原样保留（只容忍 `name`/`Name`、`url`/`Url`/`URL` 大小写差异）
 
-两条防御：以 `#` 或 `//` 开头的整行当注释跳过；如果某地址返回的是播放器自己的配置
-（带 `sites` / `lives` / `spider`），判定为「不是多仓」，记 0 条而不是把几百个站点 api 抓进来。
+两条防御：以 `#` 或 `//` 开头的整行当注释跳过；某地址如果是**单仓**（带 `sites` / `lives` / `spider`），
+不拆它的站点，而是把整条当成一条线路保留（`KEEP_SINGLE`），这样几十个影视源能整合进一个入口。
 
 ## 排错
 
@@ -147,7 +161,7 @@ https://raw.githubusercontent.com/nzsm/agg/main/dist/urls.json
 |---|---|
 | `failed` 里 `HTTP 403` / `401` | 源站挡 UA 或要登录，换地址 |
 | `failed` 里 `timeout 15000ms` | 源站慢或挂了，换地址，或调大 `TIMEOUT_MS` |
-| 某源「抓到但 0 条」 | 它返回的是播放器配置（`sites`）不是多仓，不是它的活 |
+| 某源「抓到但 0 条」 | 它返回的既不是多仓也不是播放器配置（比如一个 HTML 网页），或你把 `KEEP_SINGLE` 关了 |
 | Worker 报 `Error 1102` | CPU 超 10ms，源太多，切 Actions |
 | Worker 报 `Too many subrequests` | 单次请求超 50 次子抓取，源太多，切 Actions |
 | Actions 跑完没有 `dist/` | 源还是占位符，或所有源都失败（看运行日志） |

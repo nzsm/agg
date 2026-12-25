@@ -40,6 +40,8 @@ const CONFIG = {
   MAX_DEPTH: 1,       // 递归层数：1=把源文档里的 urls 全提出来（一层递归）；
                       // 2=再把提出来的条目当配置抓一层（源多时别开，会翻倍消耗子请求）
   CACHE_SECONDS: 300, // 返回给播放器的缓存时间（秒），0=不缓存
+  KEEP_SINGLE: true,  // 源如果是"单仓"（整份播放器配置，带 sites/lives/spider），
+                      // 当成一条线路保留下来而不是丢掉
 };
 
 /* ==========================================================================
@@ -202,6 +204,19 @@ function parseDoc(text) {
   return parseText(t);
 }
 
+/** 判断一份文本是不是"单仓"：整份播放器配置，带 sites / lives / spider */
+function isSingleRepo(text) {
+  const t = String(text || "").replace(/^\uFEFF/, "").trim();
+  if (t[0] !== "{") return false;
+  try {
+    const j = JSON.parse(t);
+    return !!j && typeof j === "object" && !Array.isArray(j) &&
+      ("sites" in j || "lives" in j || "spider" in j);
+  } catch (_) {
+    return false;
+  }
+}
+
 /* ==========================================================================
  * 四、抓取：超时 + 重试
  * ========================================================================== */
@@ -285,7 +300,12 @@ async function aggregate(inputSources) {
     const results = await pool(frontier, CONFIG.CONCURRENCY, async (job) => {
       try {
         const text = await fetchText(job.url, CONFIG.TIMEOUT_MS, CONFIG.RETRY);
-        return { job, entries: parseDoc(text), err: "" };
+        let entries = parseDoc(text);
+        // 单仓（整份播放器配置）：不拆站点，原样当成一条线路保留，名字用你填的
+        if (entries.length === 0 && CONFIG.KEEP_SINGLE && isSingleRepo(text)) {
+          entries = [{ name: job.name || "", url: job.url }];
+        }
+        return { job, entries, err: "" };
       } catch (e) {
         return { job, entries: [], err: (e && e.message) || String(e) };
       }
