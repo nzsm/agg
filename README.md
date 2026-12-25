@@ -138,6 +138,7 @@ https://raw.githubusercontent.com/nzsm/agg/main/dist/urls.json
 | `MAX_DEPTH` | `1` | 1 = 把源文档里的 `urls` 全部提出来（一层递归）；2 = 再把条目当配置抓一层（多仓套多仓用，源多别开） |
 | `CACHE_SECONDS` | `300` | 返回给播放器的缓存秒数，0 = 不缓存（仅 Worker） |
 | `KEEP_SINGLE` | `true` | 源是单仓（带 `sites`/`lives`/`spider`）时，当成一条线路保留；关掉就会丢弃这类源 |
+| `STRIP_PROXY` | `true` | 剥掉中转前缀（`gh-proxy.com` / `ghfast.top` 等），输出真实地址；设 `false` 则原样保留 |
 
 ## 处理规则
 
@@ -147,11 +148,13 @@ https://raw.githubusercontent.com/nzsm/agg/main/dist/urls.json
 4. 并发抓取，最多同时 10 个
 5. 优先按 JSON 解析 `urls` 数组；解析不了就按行正则提 http 链接
 6. 递归解析一层：`{"data":{"urls":[...]}}`、`{"urls":[{"name":"x","urls":[...]}]}` 都能挖出来
-7. 兼容播放器配置的写法：`//` 行注释、`/* */` 块注释、尾逗号、字符串里的裸换行都能吃
-8. 按规范化 URL 去重（协议/域名小写、去默认端口、去结尾斜杠、去锚点；查询串保留）
-9. 抓取失败的源单独进 `failed`，不影响其它源出结果
-10. 纯文本解析，无 `eval` / `new Function`
-11. 不筛选内容，`name` 原样保留（只容忍 `name`/`Name`、`url`/`Url`/`URL` 大小写差异）
+7. 剥中转前缀：`https://某个中转站/https://github.com/...`、`https://某个中转站/github.com/...` 都还原成真实地址，
+   判据是「地址里又套了一个地址」这个结构，不认具体中转域名（`STRIP_PROXY`，默认开）
+8. 兼容播放器配置的写法：`//` 行注释、`/* */` 块注释、尾逗号、字符串里的裸换行都能吃
+9. 按规范化 URL 去重（协议/域名小写、去默认端口、去结尾斜杠、去锚点；查询串保留）
+10. 抓取失败的源单独进 `failed`，不影响其它源出结果
+11. 纯文本解析，无 `eval` / `new Function`
+12. 不筛选内容，`name` 原样保留（只容忍 `name`/`Name`、`url`/`Url`/`URL` 大小写差异）
 
 三条防御：
 
@@ -177,6 +180,7 @@ https://raw.githubusercontent.com/nzsm/agg/main/dist/urls.json
 |---|---|
 | `failed` 里 `HTTP 403` / `401` | 源站挡 UA 或要登录，换地址 |
 | `failed` 里 `timeout 15000ms` | 源站慢或挂了，换地址，或调大 `TIMEOUT_MS` |
+| 输出里还带 `gh-proxy.com` / `ghfast.top` 之类的头 | 把 `STRIP_PROXY` 设成了 `false`，改回 `true` 即可 |
 | `failed` 里 `返回的是网页(HTML)不是配置` | 那个地址是 JS 反爬验证页，本工具不执行脚本，抓不到；换直链或删掉这条 |
 | 某源「抓到但 0 条」 | 它返回的既不是多仓也不是播放器配置（比如一个 HTML 网页），或你把 `KEEP_SINGLE` 关了 |
 | Worker 报 `Error 1102` | CPU 超 10ms，源太多，切 Actions |

@@ -27,6 +27,9 @@ const CONFIG = {
   MAX_DEPTH: 1,       // 1=解析源文档里的 urls；2=再把条目当配置抓一层
   KEEP_SINGLE: true,  // 源如果是"单仓"（整份播放器配置，带 sites/lives/spider），
                       // 当成一条线路保留下来，而不是丢掉（多个影视源整合成一个入口靠这条）
+  STRIP_PROXY: true,  // true=剥掉中转前缀（gh-proxy.com / ghfast.top 之类），输出真实地址；
+                      // 判据是"地址套地址"的结构，不认具体域名，所以换哪个中转站都能剥。
+                      // false=原样保留前缀
   SOURCES_FILE: "sources.json", // 源列表文件（相对仓库根目录）
   OUT_DIR: "dist",              // 产物目录
 };
@@ -41,11 +44,33 @@ function toRawGithub(u) {
   return "https://raw.githubusercontent.com/" + m[1] + "/" + m[2] + "/" + m[3] + (m[4] || "");
 }
 
-/** 去空白/换行/引号/括号、去 # 锚点、blob 转 raw */
+/**
+ * 剥中转前缀：https://任意中转域/https://github.com/用户/仓库/blob/main/a.json
+ *   → https://github.com/用户/仓库/blob/main/a.json（随后再转 raw）
+ * 判据是结构——外层地址的路径本身又以 http(s):// 开头，所以不认具体中转域名，
+ * gh-proxy.com / gh-proxy.org / ghfast.top / gh.nxnow.top / 以后新出的都能剥。
+ * 正常地址不会出现两次 ://，因此不会误伤带 ?u= 之类参数的普通链接。
+ */
+function stripProxy(u) {
+  let s = String(u || "").trim();
+  for (let i = 0; i < 3; i++) { // 有的会套两层，最多剥三层
+    // ① 中转带协议：https://gh-proxy.com/https://github.com/...
+    let m = /^https?:\/\/[^/?#]+\/(https?:\/\/.+)$/i.exec(s);
+    if (m) { s = m[1]; continue; }
+    // ② 中转把里面那层的协议省了：https://gh.nxnow.top/github.com/用户/仓库/blob/main/x.json
+    m = /^https?:\/\/[^/?#]+\/((?:raw\.githubusercontent\.com|github\.com|gitee\.com)\/.+)$/i.exec(s);
+    if (m) { s = "https://" + m[1]; continue; }
+    break; // 不是中转前缀，原样返回
+  }
+  return s;
+}
+
+/** 去空白/换行/引号/括号、剥中转前缀、去 # 锚点、blob 转 raw */
 function cleanUrl(raw) {
   if (raw === null || raw === undefined) return "";
   let s = String(raw).replace(ZERO_WIDTH, "").trim();
   s = s.replace(/^["'`<（(【\[]+/, "").replace(/["'`>）)】\]]+$/, "").trim();
+  if (CONFIG.STRIP_PROXY) s = stripProxy(s);   // 剥中转前缀，拿到真实地址
   const hash = s.indexOf("#");
   if (hash >= 0) s = s.slice(0, hash);
   s = s.replace(/[?&]+$/, "");

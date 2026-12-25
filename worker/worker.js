@@ -42,6 +42,8 @@ const CONFIG = {
   CACHE_SECONDS: 300, // 返回给播放器的缓存时间（秒），0=不缓存
   KEEP_SINGLE: true,  // 源如果是"单仓"（整份播放器配置，带 sites/lives/spider），
                       // 当成一条线路保留下来而不是丢掉
+  STRIP_PROXY: true,  // true=剥掉中转前缀（gh-proxy.com / ghfast.top 之类），输出真实地址；
+                      // 判据是"地址套地址"的结构，不认具体域名；false=原样保留
 };
 
 /* ==========================================================================
@@ -61,11 +63,31 @@ function toRawGithub(u) {
   return "https://raw.githubusercontent.com/" + m[1] + "/" + m[2] + "/" + m[3] + (m[4] || "");
 }
 
-/** 清洗单条 URL：去空白/换行/引号/括号、去 # 锚点、GitHub blob 转 raw */
+/**
+ * 剥中转前缀：https://任意中转域/https://github.com/用户/仓库/blob/main/a.json
+ *   → 真实地址（随后再转 raw）。判据是结构（外层地址的路径又以 http(s):// 开头），
+ * 不认具体中转域名，所以换哪个中转站都能剥，也不会误伤带 ?u= 参数的普通链接。
+ */
+function stripProxy(u) {
+  let s = String(u || "").trim();
+  for (let i = 0; i < 3; i++) {
+    // ① 中转带协议：https://gh-proxy.com/https://github.com/...
+    let m = /^https?:\/\/[^/?#]+\/(https?:\/\/.+)$/i.exec(s);
+    if (m) { s = m[1]; continue; }
+    // ② 中转把里面那层的协议省了：https://gh.nxnow.top/github.com/用户/仓库/blob/main/x.json
+    m = /^https?:\/\/[^/?#]+\/((?:raw\.githubusercontent\.com|github\.com|gitee\.com)\/.+)$/i.exec(s);
+    if (m) { s = "https://" + m[1]; continue; }
+    break;
+  }
+  return s;
+}
+
+/** 清洗单条 URL：去空白/换行/引号/括号、剥中转前缀、去 # 锚点、GitHub blob 转 raw */
 function cleanUrl(raw) {
   if (raw === null || raw === undefined) return "";
   let s = String(raw).replace(ZERO_WIDTH, "").trim();
   s = s.replace(/^["'`<（(【\[]+/, "").replace(/["'`>）)】\]]+$/, "").trim(); // 去掉包裹的引号/括号
+  if (CONFIG.STRIP_PROXY) s = stripProxy(s);   // 剥中转前缀
   const hash = s.indexOf("#");
   if (hash >= 0) s = s.slice(0, hash);         // 去掉 # 锚点
   s = s.replace(/[?&]+$/, "");                 // 去掉悬空的 ? 或 &
