@@ -21,10 +21,10 @@ dist/urls.json                   自动生成，别手改（跑通一次后才�
 
 两套跑的是同一套逻辑（同样的解析/去重/容错），只是运行位置不同：
 
-| 源数量 | 用哪套 | 原因 |
+| 源数量 | 用哪套 | 说明 |
 |---|---|---|
-| **≤ 20 个** | Cloudflare Workers（实时） | 改源立刻生效，播放器每次拿到最新 |
-| 20 个以上 | GitHub Actions（本仓库已配好） | Worker 免费版单次请求最多 50 次子抓取（重试算 2 次）、同时出网连接被压到 6 条，源一多就超限或变慢 |
+| **几十个（> 20）** | **GitHub Actions —— 本仓库默认就走这条** | 没有子请求上限，几十上百个源一次抓完；代价是最快 6 小时更新一次 |
+| ≤ 20 个 | `worker/worker.js`（备用） | 实时抓，但免费版单次请求最多 50 次子抓取（重试算 2 次）、同时出网连接被压到 6 条，源一多就超限或变慢 |
 
 ---
 
@@ -33,12 +33,14 @@ dist/urls.json                   自动生成，别手改（跑通一次后才�
 最终地址（Public 仓库，播放器可直接读）：
 
 ```
-https://raw.githubusercontent.com/nzsm/config-aggregator/main/dist/urls.json
+https://raw.githubusercontent.com/nzsm/agg/main/dist/urls.json
 ```
 
 - **换源**：编辑 `sources.json` → Commit，会自动跑一次，1～2 分钟后 `dist/urls.json` 更新
 - **手动跑**：`Actions` 标签 → 左侧 `aggregate` → 右侧 `Run workflow`
 - **频率**：每 6 小时一次（cron 是排队执行，晚几分钟属正常）
+- **几十个源也没问题**：一次运行全部抓完（同时跑 10 个），几十个源通常 1～3 分钟；
+  想更新更勤，把 `aggregate.yml` 里的 `"17 */6 * * *"` 改成 `"17 */2 * * *"`（每 2 小时）
 - 目前 `sources.json` 里还是 `example.com` 占位符，所以还没生成 `dist/`；换成真实源就会出文件
 
 改 `sources.json` 的格式：
@@ -62,7 +64,7 @@ https://raw.githubusercontent.com/nzsm/config-aggregator/main/dist/urls.json
 
 ---
 
-## 用法二：Cloudflare Workers（实时，≤ 20 个源）
+## 用法二：Cloudflare Workers（备用，源 ≤ 20 个）
 
 1. 打开 `https://dash.cloudflare.com` 注册/登录（免费版不用绑卡）。
 2. 左侧进 **Workers & Pages**（部分账号在 **Compute (Workers)** 下）→ **Create application** → **Create Worker** → 起名比如 `agg` → **Deploy**（让选模板就选 Hello World）。
@@ -104,7 +106,7 @@ https://raw.githubusercontent.com/nzsm/config-aggregator/main/dist/urls.json
 - **当一个多仓条目挂上去**（改动最小）：在现有多仓 JSON 里加一条
 
   ```json
-  {"urls":[{"name":"聚合","url":"https://raw.githubusercontent.com/nzsm/config-aggregator/main/dist/urls.json"}]}
+  {"urls":[{"name":"聚合","url":"https://raw.githubusercontent.com/nzsm/agg/main/dist/urls.json"}]}
   ```
 
 - **当上游输入源**：让生成脚本第一步先抓这个地址，把返回的 `urls` 当成待合并的源列表，后面照旧去重合并。

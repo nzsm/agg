@@ -303,6 +303,9 @@ async function main() {
   }
 
   console.log("源数量：" + sources.length + "  并发：" + CONFIG.CONCURRENCY + "  层数：" + CONFIG.MAX_DEPTH);
+  if (sources.length > 20) {
+    console.log("（源数量 > 20，走 Actions 静态生成是对的；Worker 版单次请求最多 50 次子抓取，不适合这个量级）");
+  }
 
   const started = Date.now();
   const { urls, failed } = await aggregate(sources);
