@@ -1,0 +1,1 @@
+https://raw.githubusercontent.com/nzsm/config-aggregator/main/sources.json
