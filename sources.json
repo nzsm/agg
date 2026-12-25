@@ -1,0 +1,6 @@
+{
+  "urls": [
+    { "url": "https://example.com/a.json", "name": "source_001" },
+    { "url": "https://example.com/b.txt", "name": "source_002" }
+  ]
+}

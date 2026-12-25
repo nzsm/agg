@@ -1,0 +1,333 @@
+/**
+ * ============================================================================
+ *  多源配置地址聚合器 · GitHub Actions 版（Node 20+，零依赖）
+ * ============================================================================
+ *
+ *  和 worker/worker.js 是同一套逻辑，区别只在于：
+ *    Worker 版：每次访问实时抓，受「单次请求最多 50 次子抓取」限制（源 ≤ 20 稳）。
+ *    Actions 版：定时跑一次，把结果写成静态文件，源数量没有上限，也不需要服务器。
+ *
+ *  用法：
+ *    node build.mjs            # 读仓库根目录的 sources.json，写 dist/urls.json
+ *
+ *  产物：
+ *    dist/urls.json   {"urls":[{"name":"","url":""}],"failed":[{"src":"","err":""}]}
+ *    dist/urls.txt    每行一个地址（给只吃 txt 的工具）
+ * ============================================================================
+ */
+
+import { readFile, writeFile, mkdir } from "node:fs/promises";
+import path from "node:path";
+
+/* ============================ 配置区 ============================ */
+const CONFIG = {
+  TIMEOUT_MS: 15000,  // 单个源超时（毫秒）
+  RETRY: 1,           // 失败重试次数
+  CONCURRENCY: 10,    // 并发上限
+  MAX_DEPTH: 1,       // 1=解析源文档里的 urls；2=再把条目当配置抓一层
+  SOURCES_FILE: "sources.json", // 源列表文件（相对仓库根目录）
+  OUT_DIR: "dist",              // 产物目录
+};
+
+/* ========================== URL 清洗 ========================== */
+const ZERO_WIDTH = /[\u200B-\u200D\uFEFF]/g;
+
+/** GitHub 网页链接 → raw 直链 */
+function toRawGithub(u) {
+  const m = /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/([^?#]+)([?#].*)?$/i.exec(u);
+  if (!m) return u;
+  return "https://raw.githubusercontent.com/" + m[1] + "/" + m[2] + "/" + m[3] + (m[4] || "");
+}
+
+/** 去空白/换行/引号/括号、去 # 锚点、blob 转 raw */
+function cleanUrl(raw) {
+  if (raw === null || raw === undefined) return "";
+  let s = String(raw).replace(ZERO_WIDTH, "").trim();
+  s = s.replace(/^["'`<（(【\[]+/, "").replace(/["'`>）)】\]]+$/, "").trim();
+  const hash = s.indexOf("#");
+  if (hash >= 0) s = s.slice(0, hash);
+  s = s.replace(/[?&]+$/, "");
+  return toRawGithub(s).trim();
+}
+
+function isHttp(u) {
+  try {
+    const x = new URL(u);
+    return x.protocol === "http:" || x.protocol === "https:";
+  } catch (_) {
+    return false;
+  }
+}
+
+/** 去重指纹：协议/域名小写、去默认端口、合并重复斜杠、去结尾斜杠 */
+function normalizeKey(u) {
+  try {
+    const x = new URL(u);
+    const proto = x.protocol.toLowerCase();
+    const host = x.hostname.toLowerCase();
+    let port = x.port;
+    if ((proto === "http:" && port === "80") || (proto === "https:" && port === "443")) port = "";
+    let p = x.pathname.replace(/\/{2,}/g, "/");
+    if (p.length > 1) p = p.replace(/\/+$/, "");
+    return proto + "//" + host + (port ? ":" + port : "") + p + x.search;
+  } catch (_) {
+    return u;
+  }
+}
+
+/* ============================ 解析 ============================ */
+
+/** 列表元素统一成 {name,url}：字符串 / 对象 / 二元数组都认 */
+function entryOf(item) {
+  if (typeof item === "string") return { name: "", url: item };
+  if (Array.isArray(item)) {
+    if (item.length >= 2) return { name: item[0] == null ? "" : String(item[0]), url: item[1] == null ? "" : String(item[1]) };
+    if (item.length === 1) return { name: "", url: String(item[0]) };
+    return null;
+  }
+  if (item && typeof item === "object") {
+    const url = item.url != null ? item.url : (item.Url != null ? item.Url : (item.URL != null ? item.URL : ""));
+    const name = item.name != null ? item.name : (item.Name != null ? item.Name : "");
+    return { name: name == null ? "" : String(name), url: url == null ? "" : String(url) };
+  }
+  return null;
+}
+
+/** 递归挖 urls 数组（支持 data 套一层、条目里再嵌 urls） */
+function harvest(node, out, depth) {
+  depth = depth || 0;
+  if (!node || depth > 4) return;
+  if (Array.isArray(node)) {
+    for (const it of node) harvest(it, out, depth);
+    return;
+  }
+  if (typeof node !== "object") return;
+
+  const arr = node.urls != null ? node.urls : (node.Urls != null ? node.Urls : null);
+  if (Array.isArray(arr)) {
+    for (const it of arr) {
+      const e = entryOf(it);
+      if (e && cleanUrl(e.url)) out.push(e);
+      if (it && typeof it === "object" && !Array.isArray(it) && (Array.isArray(it.urls) || Array.isArray(it.Urls))) {
+        harvest(it, out, depth + 1);
+      }
+    }
+  }
+  for (const k of Object.keys(node)) {
+    if (/^urls$/i.test(k)) continue;
+    const v = node[k];
+    if (v && typeof v === "object") harvest(v, out, depth + 1);
+  }
+}
+
+const LINK_RE = /https?:\/\/[^\s"'`<>()\[\]{}\\|^，。、；：！？“”‘’]+/gi;
+
+/** 按行正则提链接，行内其它文字当 name */
+function parseText(text) {
+  const out = [];
+  for (const rawLine of String(text).split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith("#") || line.startsWith("//")) continue; // 注释行跳过，不当数据
+    const links = line.match(LINK_RE);
+    if (!links) continue;
+    let rest = line;
+    for (const l of links) rest = rest.split(l).join(" ");
+    rest = rest.replace(/[,，;；:：\t|]+/g, " ").replace(/\s+/g, " ").trim();
+    const name = rest.length > 0 && rest.length <= 80 ? rest : "";
+    for (const l of links) out.push({ name: name, url: l });
+  }
+  return out;
+}
+
+/** 一份文本 → [{name,url}]：JSON 优先，失败退化成按行正则 */
+function parseDoc(text) {
+  const t = String(text || "").replace(/^\uFEFF/, "").trim();
+  if (!t) return [];
+  if (t[0] === "{" || t[0] === "[") {
+    try {
+      const json = JSON.parse(t);
+      const out = [];
+      harvest(json, out, 0);
+      if (out.length) return out;
+      // 是播放器自己的配置（sites/lives/spider）而不是多仓 → 判 0 条，避免把站点 api 全抓进来
+      if (json && typeof json === "object" && !Array.isArray(json) &&
+          ("sites" in json || "lives" in json || "spider" in json)) return [];
+    } catch (_) {
+      /* 不是 JSON，走正则 */
+    }
+  }
+  return parseText(t);
+}
+
+/* ============================ 抓取 ============================ */
+
+async function fetchText(url, timeoutMs, retry) {
+  let lastErr = "";
+  for (let attempt = 0; attempt <= retry; attempt++) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        redirect: "follow",
+        signal: ac.signal,
+        headers: {
+          "user-agent": "Mozilla/5.0 (compatible; ConfigAggregator/1.0)",
+          "accept": "application/json, text/plain, */*",
+        },
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return await res.text();
+    } catch (e) {
+      lastErr = (e && e.name === "AbortError") ? ("timeout " + timeoutMs + "ms") : ((e && e.message) || String(e));
+      if (attempt < retry) await new Promise(r => setTimeout(r, 400));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error(lastErr || "unknown error");
+}
+
+/** 并发池：最多 limit 个同时在跑 */
+async function pool(items, limit, worker) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const size = Math.max(1, Math.min(limit, items.length));
+  const runners = [];
+  for (let k = 0; k < size; k++) {
+    runners.push((async () => {
+      while (true) {
+        const i = cursor++;
+        if (i >= items.length) return;
+        results[i] = await worker(items[i], i);
+      }
+    })());
+  }
+  await Promise.all(runners);
+  return results;
+}
+
+/* ========================== 聚合主流程 ========================== */
+
+async function aggregate(inputSources) {
+  const records = [];
+  const failed = [];
+  const failedSeen = new Set();
+
+  let frontier = inputSources
+    .map(s => ({ name: s && s.name != null ? String(s.name) : "", url: cleanUrl(s && s.url), record: null }))
+    .filter(s => isHttp(s.url));
+
+  for (let depth = 1; depth <= CONFIG.MAX_DEPTH && frontier.length > 0; depth++) {
+    const results = await pool(frontier, CONFIG.CONCURRENCY, async (job) => {
+      try {
+        const text = await fetchText(job.url, CONFIG.TIMEOUT_MS, CONFIG.RETRY);
+        return { job, entries: parseDoc(text), err: "" };
+      } catch (e) {
+        return { job, entries: [], err: (e && e.message) || String(e) };
+      }
+    });
+
+    const next = [];
+    for (const r of results) {
+      if (r.err) {
+        if (depth === 1 && !failedSeen.has(r.job.url)) {
+          failedSeen.add(r.job.url);
+          failed.push({ src: r.job.url, err: r.err });
+        }
+        if (depth === 1) {
+          console.warn("  ✗ " + r.job.url + " → " + r.err);
+        } else {
+          console.log("  · 不是仓，原样保留：" + r.job.url);
+        }
+        continue;
+      }      if (r.entries.length === 0) {
+        console.log("  … " + r.job.url + " → 0 条（跳过，不算失败）");
+        continue;
+      }
+      if (r.job.record) r.job.record.container = true;
+      console.log("  ✓ " + r.job.url + " → " + r.entries.length + " 条");
+      for (const e of r.entries) {
+        const url = cleanUrl(e.url);
+        if (!isHttp(url)) continue;
+        const rec = { name: e.name == null ? "" : String(e.name), url: url, container: false };
+        records.push(rec);
+        if (depth < CONFIG.MAX_DEPTH) next.push({ name: rec.name, url: url, record: rec });
+      }
+    }
+    frontier = next;
+  }
+
+  const seen = new Map();
+  const urls = [];
+  for (const rec of records) {
+    if (rec.container) continue;
+    const key = normalizeKey(rec.url);
+    const prev = seen.get(key);
+    if (prev) {
+      if (!prev.name && rec.name) prev.name = rec.name;
+      continue;
+    }
+    const item = { name: rec.name, url: rec.url };
+    seen.set(key, item);
+    urls.push(item);
+  }
+  return { urls, failed };
+}
+
+/* ============================== 入口 ============================== */
+
+async function main() {
+  const repoRoot = process.cwd();
+  const srcPath = path.join(repoRoot, CONFIG.SOURCES_FILE);
+
+  let raw;
+  try {
+    raw = await readFile(srcPath, "utf8");
+  } catch (_) {
+    throw new Error("找不到 " + CONFIG.SOURCES_FILE + "，请把源列表放在仓库根目录");
+  }
+
+  const input = JSON.parse(raw);
+  const sources = Array.isArray(input) ? input : (Array.isArray(input.urls) ? input.urls : []);
+
+  // 还没换源（空的 / 全是 example.com 占位符）时直接跳过：不写产物，也不算失败
+  if (sources.length === 0) {
+    console.log("sources.json 里没有源，跳过。填上真实源后再跑。");
+    return;
+  }
+  const allPlaceholder = sources.every(s => /example\.(com|org|net)/i.test(String((s && s.url) || "")));
+  if (allPlaceholder) {
+    console.log("源还是 example.com 占位符，跳过生成。把 sources.json 换成真实源后会立刻出结果。");
+    return;
+  }
+
+  console.log("源数量：" + sources.length + "  并发：" + CONFIG.CONCURRENCY + "  层数：" + CONFIG.MAX_DEPTH);
+
+  const started = Date.now();
+  const { urls, failed } = await aggregate(sources);
+
+  const payload = { urls: urls, failed: failed };
+  const outDir = path.join(repoRoot, CONFIG.OUT_DIR);
+  await mkdir(outDir, { recursive: true });
+
+  // 一条都没抓到就别覆盖旧产物，避免把能用的地址写坏
+  if (urls.length === 0) {
+    console.error("结果为空，未写入文件（保留上一次的产物）。请检查源地址或网络。");
+    process.exit(1);
+  }
+
+  await writeFile(path.join(outDir, "urls.json"), JSON.stringify(payload, null, 2) + "\n", "utf8");
+  await writeFile(path.join(outDir, "urls.txt"), urls.map(x => x.url).join("\n") + "\n", "utf8");
+
+  console.log("完成：" + urls.length + " 条地址，失败 " + failed.length + " 个源，耗时 " + (Date.now() - started) + "ms");
+  if (failed.length) {
+    console.log("失败明细：");
+    for (const f of failed) console.log("  - " + f.src + " :: " + f.err);
+  }
+}
+
+main().catch(e => {
+  console.error("运行失败：" + (e && e.message ? e.message : e));
+  process.exit(1);
+});

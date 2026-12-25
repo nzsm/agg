@@ -1,0 +1,56 @@
+# =============================================================================
+# 多源配置地址聚合器 · 定时生成静态 JSON
+# 放置位置：仓库根目录下的 .github/workflows/aggregate.yml（路径不能改）
+# =============================================================================
+name: aggregate
+
+on:
+  # 定时：每 6 小时跑一次（第 17 分钟，避开整点高峰；GitHub 排队会延迟几分钟，属正常）
+  schedule:
+    - cron: "17 */6 * * *"
+  # 在 Actions 页面手动点一次
+  workflow_dispatch:
+  # 改了源列表或脚本就立刻跑一次
+  push:
+    branches: [main]
+    paths:
+      - "sources.json"
+      - "build.mjs"
+      - ".github/workflows/aggregate.yml"
+
+# 需要写回仓库（提交 dist/urls.json）
+permissions:
+  contents: write
+
+# 同一时间只跑一个，避免两次提交打架
+concurrency:
+  group: aggregate
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 准备 Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: 抓取并合并
+        run: node build.mjs
+
+      - name: 提交产物
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A dist 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "内容无变化，跳过提交"
+          else
+            git commit -m "chore: 更新聚合配置 $(date -u +%FT%TZ)"
+            git push
+          fi
