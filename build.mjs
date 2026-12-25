@@ -379,7 +379,8 @@ async function aggregate(inputSources) {
           console.log("  · 不是仓，原样保留：" + r.job.url);
         }
         continue;
-      }      if (r.entries.length === 0) {
+      }
+      if (r.entries.length === 0) {
         console.log("  … " + r.job.url + " → 0 条（跳过，不算失败）");
         continue;
       }
@@ -413,6 +414,48 @@ async function aggregate(inputSources) {
   return { urls, failed };
 }
 
+/* ---------- 读 sources.json：手改坏了也能救回来 ---------- */
+
+/**
+ * sources.json 是手工文件，网页编辑器里粘贴很容易带进 换行/Tab/尾逗号/注释/中文逗号。
+ * 依次尝试：标准 JSON → 容错 JSON（去注释尾逗号控制字符）→ 按 "url"/"name" 成对抠 → 一行一个链接。
+ * 返回 { list, mode }，mode 用于提示"你的文件不是标准 JSON，我按容错方式读了"。
+ */
+function parseSourcesFile(raw) {
+  const t = String(raw || "").replace(/^\uFEFF/, "").trim(); // 去 BOM
+
+  // 1) 标准 JSON
+  try {
+    const j = JSON.parse(t);
+    const list = Array.isArray(j) ? j : (j && Array.isArray(j.urls) ? j.urls : []);
+    if (list.length) return { list: list, mode: "json" };
+  } catch (_) { /* 往下走容错 */ }
+
+  // 2) 带 // 注释、尾逗号、字符串里裸换行
+  const j2 = tryParseJsonc(t);
+  if (j2 !== null) {
+    const list = Array.isArray(j2) ? j2 : (j2 && Array.isArray(j2.urls) ? j2.urls : []);
+    if (list.length) return { list: list, mode: "jsonc" };
+  }
+
+  // 3) 结构彻底坏了：按 "url" 和同一个 {} 里的 "name" 成对抠
+  const loose = parseJsonLoose(t);
+  if (loose.length) return { list: loose, mode: "loose" };
+
+  // 4) 兜底：一行一个链接，连 JSON 外壳都不用写
+  const lines = [];
+  const re = /https?:\/\/[^\s"'<>()\[\]{},]+/gi;
+  let m;
+  while ((m = re.exec(t)) !== null) {
+    const ok = cleanUrl(m[0]);
+    if (!isHttp(ok)) continue;
+    let host = "";
+    try { host = new URL(ok).host; } catch (_) { host = ""; } // 没写 name 就用域名当名字
+    lines.push({ name: host, url: m[0] });
+  }
+  return { list: lines, mode: lines.length ? "lines" : "empty" };
+}
+
 /* ============================== 入口 ============================== */
 
 async function main() {
@@ -426,7 +469,11 @@ async function main() {
     throw new Error("找不到 " + CONFIG.SOURCES_FILE + "，请把源列表放在仓库根目录");
   }
 
-  const input = JSON.parse(raw);
+  const parsed = parseSourcesFile(raw);
+  const input = parsed.list;
+  if (parsed.mode === "jsonc" || parsed.mode === "loose" || parsed.mode === "lines") {
+    console.log("提示：sources.json 不是标准 JSON（" + parsed.mode + "），已按容错方式读出 " + input.length + " 条，不影响使用。");
+  }
   const sources = Array.isArray(input) ? input : (Array.isArray(input.urls) ? input.urls : []);
 
   // 还没换源（空的 / 全是 example.com 占位符）时直接跳过：不写产物，也不算失败

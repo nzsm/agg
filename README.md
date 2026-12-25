@@ -160,6 +160,17 @@ https://raw.githubusercontent.com/nzsm/agg/main/dist/urls.json
   只要带 `sites` 就优先按单仓判定，哪怕它某个字段里还藏着 `urls` 也不当多仓拆；
 - 返回内容是网页（HTML，含 JS 反爬验证页）时判失败，不执行脚本、不硬抠里面的链接。
 
+## 手改 sources.json 不用怕
+
+`build.mjs` 读 `sources.json` 是容错的，按顺序尝试：
+
+1. 标准 JSON；
+2. 去掉 `//` 注释、`/* */`、尾逗号、字符串里的裸换行（网页编辑器里粘贴最常见的就是这种）；
+3. 结构彻底坏了，按 `"url"` 和同一个 `{}` 里的 `"name"` 成对抠；
+4. 连 JSON 外壳都没有：一行一个链接也能用，`name` 自动取域名。
+
+只要日志里出现「sources.json 不是标准 JSON（jsonc/lines），已按容错方式读出 N 条」，就说明它自动救回来了，不影响结果。
+
 ## 排错
 
 | 现象 | 原因 / 怎么办 |
