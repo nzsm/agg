@@ -355,14 +355,21 @@ function isSingleRepo(text) {
  * 四、抓取：超时 + 重试
  * ========================================================================== */
 
+/**
+ * 抓一个地址，返回文本。
+ * 普通错误按 RETRY 重试；429/5xx 属于对方限流，额外再多退避两次——
+ * raw.githubusercontent.com 在 Actions 出口很常见"第一次 503、隔一秒就 200"，不多试这几次会白丢源。
+ */
+const THROTTLE_STATUS = /HTTP (429|500|502|503|504)\b/;
+
 async function fetchText(url, timeoutMs, retry) {
   let lastErr = "";
-  for (let attempt = 0; attempt <= retry; attempt++) {
+  let extra = 0; // 限流类错误的额外重试计数（最多 2 次）
+  for (let attempt = 0; attempt <= retry + extra; attempt++) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
       const res = await fetch(url, {
-        method: "GET",
         redirect: "follow",
         signal: ac.signal,
         headers: {
@@ -374,7 +381,12 @@ async function fetchText(url, timeoutMs, retry) {
       return await res.text();
     } catch (e) {
       lastErr = (e && e.name === "AbortError") ? ("timeout " + timeoutMs + "ms") : ((e && e.message) || String(e));
-      if (attempt < retry) await new Promise(r => setTimeout(r, 400)); // 重试前喘口气
+      if (THROTTLE_STATUS.test(lastErr) && extra < 2) {
+        extra++;
+        await new Promise(r => setTimeout(r, 900 * extra)); // 退避 0.9s / 1.8s
+        continue;
+      }
+      if (attempt < retry + extra) await new Promise(r => setTimeout(r, 400));
     } finally {
       clearTimeout(timer);
     }
