@@ -156,12 +156,15 @@ https://raw.githubusercontent.com/nzsm/agg/main/dist/urls.json
 11. 纯文本解析，无 `eval` / `new Function`
 12. 不筛选内容，`name` 原样保留（只容忍 `name`/`Name`、`url`/`Url`/`URL` 大小写差异）
 
-三条防御：
+几条防御：
 
 - 以 `#` 或 `//` 开头的整行当注释跳过；
 - 某地址如果是**单仓**（带 `sites` / `lives` / `spider`），不拆它的站点，把整条当成一条线路保留（`KEEP_SINGLE`）——
   只要带 `sites` 就优先按单仓判定，哪怕它某个字段里还藏着 `urls` 也不当多仓拆；
-- 返回内容是网页（HTML，含 JS 反爬验证页）时判失败，不执行脚本、不硬抠里面的链接。
+- 返回内容是网页（HTML，含 JS 反爬验证页）时判失败，不执行脚本、不硬抠里面的链接；
+- 抓源不顺利时按顺序换取法：`429`/`5xx` 多退避两次 → 同一地址加时间戳绕 CDN 坏缓存 →
+  GitHub raw 地址再走一次 jsDelivr 镜像。备用取法只用来"把源抓回来"，输出里的 URL 仍是你给的地址，
+  不会变成镜像地址。
 
 ## 手改 sources.json 不用怕
 
