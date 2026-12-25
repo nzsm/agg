@@ -182,24 +182,138 @@ function parseText(text) {
   return out;
 }
 
+/** 跳过开头的空白和注释，返回第一个真字符的下标（有的配置前面先写几行 // 说明） */
+function jsonHeadIndex(s) {
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i], n = s[i + 1];
+    if (c === " " || c === "\t" || c === "\r" || c === "\n") { i++; continue; }
+    if (c === "/" && n === "/") { while (i < s.length && s[i] !== "\n") i++; continue; }
+    if (c === "/" && n === "*") {
+      i += 2;
+      while (i < s.length && !(s[i] === "*" && s[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+/**
+ * 宽松解析 JSON：先按标准 JSON 试，不行就去掉 // 行注释、块注释、尾逗号、
+ * 以及字符串里的裸控制字符，再试一次。
+ * 播放器配置大量是这种写法，严格 JSON.parse 会直接失败。
+ * 注释剥离会跟踪字符串状态，所以 url 里的 // 不会被误当注释。
+ */
+function tryParseJsonc(text) {
+  const s = String(text);
+  try { return JSON.parse(s); } catch (_) { /* 继续清洗 */ }
+
+  let a = "", inStr = false, esc = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i], n = s[i + 1];
+    if (inStr) {
+      if (!esc && c.charCodeAt(0) < 32) continue; // 字符串里的裸换行/制表符会导致解析失败，丢掉
+      a += c;
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') { inStr = true; a += c; continue; }
+    if (c === "/" && n === "/") { while (i < s.length && s[i] !== "\n") i++; continue; }
+    if (c === "/" && n === "*") {
+      i += 2;
+      while (i < s.length && !(s[i] === "*" && s[i + 1] === "/")) i++;
+      i += 1;
+      continue;
+    }
+    a += c;
+  }
+
+  let b = "", inStr2 = false, esc2 = false;
+  for (let i = 0; i < a.length; i++) {
+    const c = a[i];
+    if (inStr2) {
+      b += c;
+      if (esc2) esc2 = false;
+      else if (c === "\\") esc2 = true;
+      else if (c === '"') inStr2 = false;
+      continue;
+    }
+    if (c === '"') { inStr2 = true; b += c; continue; }
+    if (c === ",") {
+      let k = i + 1;
+      while (k < a.length && /\s/.test(a[k])) k++;
+      if (a[k] === "}" || a[k] === "]") continue; // 尾逗号丢掉
+    }
+    b += c;
+  }
+
+  try { return JSON.parse(b); } catch (_) { return null; }
+}
+
+/** 已解析的对象是不是"整份播放器配置" */
+function isPlayerConfigObj(j) {
+  return !!j && typeof j === "object" && !Array.isArray(j) &&
+    ("sites" in j || "lives" in j || "spider" in j);
+}
+
+/** 文本层面嗅一下：像不像整份配置（JSON 彻底解析不了时兜底） */
+function looksLikeConfigText(t) {
+  return /"sites"\s*:/.test(t) || /"spider"\s*:/.test(t) || /"lives"\s*:/.test(t);
+}
+
+/** 结构坏掉时的兜底：按 "url" 和同一个 {} 里的 "name" 成对抠出来 */
+function parseJsonLoose(t) {
+  const out = [];
+  const re = /"url"\s*:\s*"((?:[^"\\]|\\.)+)"/g;
+  let m;
+  while ((m = re.exec(t)) !== null) {
+    const url = m[1].replace(/\\\//g, "/").replace(/\\"/g, '"');
+    let name = "";
+    const lb = t.lastIndexOf("{", m.index);
+    const rb = t.indexOf("}", m.index);
+    if (lb >= 0 && rb > lb) {
+      const block = t.slice(lb, rb);
+      const nm = /"name"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(block);
+      if (nm) name = nm[1].replace(/\\\//g, "/").replace(/\\"/g, '"');
+    }
+    out.push({ name: name, url: url });
+  }
+  return out;
+}
+
 /** 解析一份抓回来的文本，返回 [{name,url}] */
 function parseDoc(text) {
   const t = String(text || "").replace(/^\uFEFF/, "").trim(); // 去 BOM
   if (!t) return [];
+  if (t[0] === "<") return []; // 网页/HTML，不是配置
 
-  if (t[0] === "{" || t[0] === "[") {
-    try {
-      const json = JSON.parse(t);
+  const first = t[jsonHeadIndex(t)];
+  if (first === "{" || first === "[") {
+    const json = tryParseJsonc(t);
+    if (json !== null) {
+      if (Array.isArray(json)) { // 顶层就是数组：["http://a", {"url":...}]
+        const list = [];
+        for (const it of json) {
+          if (typeof it === "string") { if (isHttp(cleanUrl(it))) list.push({ name: "", url: it }); }
+          else { const e = entryOf(it); if (e && cleanUrl(e.url)) list.push(e); }
+        }
+        if (list.length) return list;
+      }
+      // 带 sites 数组 = 整份播放器配置（单仓）：哪怕它某个字段里还藏着 urls 也不能当多仓拆
+      if (Array.isArray(json.sites)) return [];
       const out = [];
       harvest(json, out, 0);
       if (out.length) return out;
-      // JSON 合法但没有 urls：如果它带 sites / lives / spider，说明这是播放器自己的配置，
-      // 这时按行提链接只会把几百个站点 api 抓进来，所以直接判 0 条（不是失败）
-      if (json && typeof json === "object" && !Array.isArray(json) &&
-          ("sites" in json || "lives" in json || "spider" in json)) return [];
-    } catch (_) {
-      /* 不是合法 JSON，落到下面按行正则 */
+      // 只有 lives / spider 的也算整份配置，交回 KEEP_SINGLE
+      if (isPlayerConfigObj(json)) return [];
+      return [];
     }
+    if (looksLikeConfigText(t)) return []; // 解析不了但明显是整份配置
+    return parseJsonLoose(t);              // 结构坏了，按 "url"/"name" 成对抠
   }
   return parseText(t);
 }
@@ -207,14 +321,12 @@ function parseDoc(text) {
 /** 判断一份文本是不是"单仓"：整份播放器配置，带 sites / lives / spider */
 function isSingleRepo(text) {
   const t = String(text || "").replace(/^\uFEFF/, "").trim();
-  if (t[0] !== "{") return false;
-  try {
-    const j = JSON.parse(t);
-    return !!j && typeof j === "object" && !Array.isArray(j) &&
-      ("sites" in j || "lives" in j || "spider" in j);
-  } catch (_) {
-    return false;
+  if (!t) return false;
+  if (t[jsonHeadIndex(t)] === "{") {
+    const j = tryParseJsonc(t);
+    if (j !== null) return isPlayerConfigObj(j);
   }
+  return looksLikeConfigText(t);
 }
 
 /* ==========================================================================
@@ -300,6 +412,10 @@ async function aggregate(inputSources) {
     const results = await pool(frontier, CONFIG.CONCURRENCY, async (job) => {
       try {
         const text = await fetchText(job.url, CONFIG.TIMEOUT_MS, CONFIG.RETRY);
+        // 返回网页（含 JS 反爬验证页）不是配置：不执行脚本、不硬抠链接，记为失败
+        if (/^\s*</.test(text)) {
+          return { job, entries: [], err: "返回的是网页(HTML)不是配置，可能是 JS 验证页" };
+        }
         let entries = parseDoc(text);
         // 单仓（整份播放器配置）：不拆站点，原样当成一条线路保留，名字用你填的
         if (entries.length === 0 && CONFIG.KEEP_SINGLE && isSingleRepo(text)) {

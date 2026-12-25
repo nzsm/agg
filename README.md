@@ -147,13 +147,18 @@ https://raw.githubusercontent.com/nzsm/agg/main/dist/urls.json
 4. 并发抓取，最多同时 10 个
 5. 优先按 JSON 解析 `urls` 数组；解析不了就按行正则提 http 链接
 6. 递归解析一层：`{"data":{"urls":[...]}}`、`{"urls":[{"name":"x","urls":[...]}]}` 都能挖出来
-7. 按规范化 URL 去重（协议/域名小写、去默认端口、去结尾斜杠、去锚点；查询串保留）
-8. 抓取失败的源单独进 `failed`，不影响其它源出结果
-9. 纯文本解析，无 `eval` / `new Function`
-10. 不筛选内容，`name` 原样保留（只容忍 `name`/`Name`、`url`/`Url`/`URL` 大小写差异）
+7. 兼容播放器配置的写法：`//` 行注释、`/* */` 块注释、尾逗号、字符串里的裸换行都能吃
+8. 按规范化 URL 去重（协议/域名小写、去默认端口、去结尾斜杠、去锚点；查询串保留）
+9. 抓取失败的源单独进 `failed`，不影响其它源出结果
+10. 纯文本解析，无 `eval` / `new Function`
+11. 不筛选内容，`name` 原样保留（只容忍 `name`/`Name`、`url`/`Url`/`URL` 大小写差异）
 
-两条防御：以 `#` 或 `//` 开头的整行当注释跳过；某地址如果是**单仓**（带 `sites` / `lives` / `spider`），
-不拆它的站点，而是把整条当成一条线路保留（`KEEP_SINGLE`），这样几十个影视源能整合进一个入口。
+三条防御：
+
+- 以 `#` 或 `//` 开头的整行当注释跳过；
+- 某地址如果是**单仓**（带 `sites` / `lives` / `spider`），不拆它的站点，把整条当成一条线路保留（`KEEP_SINGLE`）——
+  只要带 `sites` 就优先按单仓判定，哪怕它某个字段里还藏着 `urls` 也不当多仓拆；
+- 返回内容是网页（HTML，含 JS 反爬验证页）时判失败，不执行脚本、不硬抠里面的链接。
 
 ## 排错
 
@@ -161,6 +166,7 @@ https://raw.githubusercontent.com/nzsm/agg/main/dist/urls.json
 |---|---|
 | `failed` 里 `HTTP 403` / `401` | 源站挡 UA 或要登录，换地址 |
 | `failed` 里 `timeout 15000ms` | 源站慢或挂了，换地址，或调大 `TIMEOUT_MS` |
+| `failed` 里 `返回的是网页(HTML)不是配置` | 那个地址是 JS 反爬验证页，本工具不执行脚本，抓不到；换直链或删掉这条 |
 | 某源「抓到但 0 条」 | 它返回的既不是多仓也不是播放器配置（比如一个 HTML 网页），或你把 `KEEP_SINGLE` 关了 |
 | Worker 报 `Error 1102` | CPU 超 10ms，源太多，切 Actions |
 | Worker 报 `Too many subrequests` | 单次请求超 50 次子抓取，源太多，切 Actions |
