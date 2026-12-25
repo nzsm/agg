@@ -320,36 +320,53 @@ function isSingleRepo(text) {
  * 抓一个地址，返回文本。
  * 普通错误按 RETRY 重试；429/5xx 属于对方限流，额外再多退避两次——
  * raw.githubusercontent.com 在 Actions 出口很常见"第一次 503、隔一秒就 200"，不多试这几次会白丢源。
+ * 还不行就换备用取法：同一地址加时间戳绕过 CDN 坏缓存；GitHub raw 地址再走一次 jsDelivr 镜像。
+ * 备用取法只用于"抓源"，输出里的 URL 仍是原样，不会改成镜像地址。
  */
 const THROTTLE_STATUS = /HTTP (429|500|502|503|504)\b/;
 
+/** 一个地址的取法列表：主地址 → 时间戳绕缓存 → （GitHub raw 时）jsDelivr 镜像 */
+function fetchCandidates(u) {
+  const list = [u];
+  list.push(u + (u.indexOf("?") >= 0 ? "&" : "?") + "_cb=" + Date.now());
+  const m = /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/(.+)$/.exec(u);
+  if (m) list.push("https://cdn.jsdelivr.net/gh/" + m[1] + "/" + m[2] + "@" + m[3]);
+  return list;
+}
+
 async function fetchText(url, timeoutMs, retry) {
+  const candidates = fetchCandidates(url);
   let lastErr = "";
-  let extra = 0; // 限流类错误的额外重试计数（最多 2 次）
-  for (let attempt = 0; attempt <= retry + extra; attempt++) {
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), timeoutMs);
-    try {
-      const res = await fetch(url, {
-        redirect: "follow",
-        signal: ac.signal,
-        headers: {
-          "user-agent": "Mozilla/5.0 (compatible; ConfigAggregator/1.0)",
-          "accept": "application/json, text/plain, */*",
-        },
-      });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      return await res.text();
-    } catch (e) {
-      lastErr = (e && e.name === "AbortError") ? ("timeout " + timeoutMs + "ms") : ((e && e.message) || String(e));
-      if (THROTTLE_STATUS.test(lastErr) && extra < 2) {
-        extra++;
-        await new Promise(r => setTimeout(r, 900 * extra)); // 退避 0.9s / 1.8s
-        continue;
+  for (let c = 0; c < candidates.length; c++) {
+    const target = candidates[c];
+    let extra = 0; // 限流类错误的额外重试计数（最多 2 次）
+    for (let attempt = 0; attempt <= retry + extra; attempt++) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), timeoutMs);
+      try {
+        const res = await fetch(target, {
+          redirect: "follow",
+          signal: ac.signal,
+          headers: {
+            "user-agent": "Mozilla/5.0 (compatible; ConfigAggregator/1.0)",
+            "accept": "application/json, text/plain, */*",
+          },
+        });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const text = await res.text();
+        if (c > 0) console.log("  ↺ 主地址不通，改用备用取法拿到：" + url);
+        return text;
+      } catch (e) {
+        lastErr = (e && e.name === "AbortError") ? ("timeout " + timeoutMs + "ms") : ((e && e.message) || String(e));
+        if (THROTTLE_STATUS.test(lastErr) && extra < 2) {
+          extra++;
+          await new Promise(r => setTimeout(r, 900 * extra)); // 退避 0.9s / 1.8s
+          continue;
+        }
+        if (attempt < retry + extra) await new Promise(r => setTimeout(r, 400));
+      } finally {
+        clearTimeout(timer);
       }
-      if (attempt < retry + extra) await new Promise(r => setTimeout(r, 400));
-    } finally {
-      clearTimeout(timer);
     }
   }
   throw new Error(lastErr || "unknown error");
