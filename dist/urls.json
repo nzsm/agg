@@ -13,6 +13,10 @@
       "url": "https://raw.githubusercontent.com/xiaohuonihao/baohe/main/pro.json"
     },
     {
+      "name": "TVBOX3389",
+      "url": "https://raw.githubusercontent.com/xiaoheiwawa/TVBOX3389/main/pro.json"
+    },
+    {
       "name": "E8plus-p",
       "url": "https://raw.githubusercontent.com/asdjkl66/p/main/E8plus.txt"
     },
@@ -342,10 +346,6 @@
     }
   ],
   "failed": [
-    {
-      "src": "https://raw.githubusercontent.com/xiaoheiwawa/TVBOX3389/main/pro.json",
-      "err": "HTTP 503"
-    },
     {
       "src": "https://hxq.xo.je/files/public/纯福利.json.txt",
       "err": "返回的是网页(HTML)不是配置，可能是 JS 验证页"
